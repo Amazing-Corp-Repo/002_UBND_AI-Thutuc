@@ -1,0 +1,13 @@
+.git
+**/__pycache__
+**/.env
+.env
+**/runtime
+runtime
+system4
+web
+eval
+docs
+tests
+*.jpg
+*.docx
