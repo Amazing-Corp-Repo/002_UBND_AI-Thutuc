@@ -6,7 +6,6 @@ import hmac
 import logging
 import os
 from pathlib import Path
-import sqlite3
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
@@ -21,33 +20,32 @@ def create_app():
     if len(key) < 32:
         raise RuntimeError("SOS_API_KEY must contain at least 32 characters")
     mode = os.environ.get("SOS_AI_MODE", "rules")
-    if mode not in {"rules", "ollama"}:
-        raise RuntimeError("SOS_AI_MODE must be rules or ollama")
+    if mode != "rules":
+        raise RuntimeError("Approved-source mode currently supports SOS_AI_MODE=rules only")
+    sync_key = os.environ.get("SOS_SYNC_KEY", "")
+    if len(sync_key) < 32 or sync_key == key:
+        raise RuntimeError("SOS_SYNC_KEY must be at least 32 characters and different from SOS_API_KEY")
     runtime = Path(os.environ.get("SOS_RUNTIME_DIR", "runtime/sos")).resolve()
     runtime.mkdir(parents=True, exist_ok=True)
     # Set these before importing the compatibility boundary; never read legacy DBs.
     os.environ["S3_DB_PATH"] = str(runtime / "conversations.db")
-    os.environ["S3_USE_LLM"] = "1" if mode == "ollama" else "0"
+    os.environ["S3_USE_LLM"] = "0"
     os.environ["S3_PLANNER_MODE"] = "rules"
     os.environ["S3_PLANNER_LLM"] = "0"
     os.environ["S3_DEV"] = "0"
     from . import service
-    from .engine import data_api, store
+    from .engine import store
     if Path(store.DB_PATH).resolve() != runtime / "conversations.db":
         raise RuntimeError("Engine already initialized with another database; use a separate process")
     max_pending = int(os.environ.get("SOS_MAX_PENDING", "16"))
     if not 1 <= max_pending <= 100:
         raise RuntimeError("SOS_MAX_PENDING must be between 1 and 100")
 
+    from . import knowledge
+    from .knowledge import SourceEvent
+
     def check_data():
-        path = Path(os.environ.get("S3_DATA_DB", str(data_api.DB_PATH))).resolve()
-        with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as c:
-            n = c.execute("SELECT COUNT(*) FROM procedures").fetchone()[0]
-            c.execute("SELECT 1 FROM field_chunks LIMIT 1").fetchone()
-            c.execute("SELECT 1 FROM families LIMIT 1").fetchone()
-            if not n:
-                raise RuntimeError("Empty procedure database")
-            return n
+        return knowledge.count_ready()
 
     @asynccontextmanager
     async def lifespan(app):
@@ -56,8 +54,8 @@ def create_app():
         lock = open(runtime / "service.lock", "a")
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            app.state.procedures = check_data()
             service.init()
+            app.state.procedures = check_data()
             app.state.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sos-turn")
             app.state.pending = 0
             try:
@@ -101,6 +99,18 @@ def create_app():
             log.exception("SOS operation failed")
             raise HTTPException(500, "Không thể xử lý yêu cầu; vui lòng kiểm tra lịch sử trước khi thử lại") from None
 
+    def authenticate_sync(x_sync_key: str | None = Header(default=None)):
+        if x_sync_key is None or not hmac.compare_digest(x_sync_key.encode(), sync_key.encode()):
+            raise HTTPException(401, "Khóa đồng bộ không hợp lệ")
+
+    @app.put("/v1/sources/{source_id}", dependencies=[Depends(authenticate_sync)])
+    async def sync_source(source_id: UUID, event: SourceEvent):
+        return await submit(knowledge.sync, str(source_id), event)
+
+    @app.get("/v1/sources/{source_id}", dependencies=[Depends(authenticate_sync)])
+    async def source_status(source_id: UUID):
+        return await submit(knowledge.status, str(source_id))
+
     @app.get("/health/live")
     def live():
         return {"ok": True}
@@ -111,8 +121,8 @@ def create_app():
             n = await asyncio.to_thread(check_data)
         except Exception:
             raise HTTPException(503, "Dữ liệu thủ tục chưa sẵn sàng") from None
-        return {"ok": True, "procedures": n, "mode": mode, "pending": app.state.pending,
-                "llm_required": False}
+        return {"ok": True, "ready_sources": n, "mode": mode, "pending": app.state.pending,
+                "llm_required": False, "retrieval": "approved_excerpts"}
 
     @app.get("/openapi.json", dependencies=[Depends(authenticate)], include_in_schema=False)
     def schema():

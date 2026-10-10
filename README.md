@@ -1,62 +1,56 @@
-# AI-Thutuc — API chatbot thủ tục hành chính cho SOS
+# AI-Thutuc — API tài liệu được SOS cho phép sử dụng
 
-Dịch vụ **Python API độc lập**, triển khai từ repo này. SOS backend sẽ gọi qua mạng nội bộ; không thay đổi repo SOS BE/FE trong bản tái cấu trúc này.
+Dịch vụ API độc lập cho SOS backend. Bản này triển khai phần tiếp nhận, tra cứu và thu hồi nguồn; không sửa DB hay code SOS BE/FE.
 
-## Phạm vi
+## Hành vi hiện tại
 
-- Giữ engine Strict: tra cứu 1.350 thủ tục trong snapshot, trả lời có nguồn, hỏi làm rõ và nhớ ngữ cảnh hội thoại.
-- API mới không chạy UI, đăng ký/đăng nhập, admin panel, upload, Friendly mode, scraper hoặc vector database.
-- Runtime chỉ cần FastAPI, Uvicorn, Pydantic, Ollama client. Không cài Torch/Transformers/Qdrant/bcrypt/Office/PDF parsers.
-- Mặc định `SOS_AI_MODE=rules`: trả lời dựa trên dữ liệu bằng luật, **không gọi LLM, không cần GPU**. Chọn `ollama` để dùng model diễn đạt câu trả lời; vẫn có fallback theo engine hiện có.
-- Không tích hợp trực tiếp DB của SOS. Dữ liệu hiện là snapshot trong repo; phải xác minh độ cập nhật/phạm vi thủ tục trước khi dùng chính thức.
+- Khởi động với kho tài liệu rỗng. Không đọc snapshot thủ tục trong source, không tự kết nối DB SOS.
+- SOS backend gửi văn bản đã được cán bộ cho phép, đã duyệt, công khai và còn hiệu lực qua API đồng bộ riêng.
+- Tra cứu SQLite FTS5 và trả tối đa ba đoạn nguyên văn có ID/phiên bản nguồn. Chưa có LLM diễn đạt, tìm kiếm ngữ nghĩa, OCR/PDF hay suy luận theo ngữ cảnh hội thoại. `SOS_AI_MODE=rules` là mode duy nhất được chấp nhận.
+- “Học” ở đây là lập chỉ mục tài liệu, không huấn luyện model. Khi chưa có nguồn phù hợp, API báo chưa có thông tin.
+- Thu hồi/thay phiên bản xóa chỉ mục cũ; nguồn hết thời hạn đồng bộ không được truy xuất. Cache trả lời và lịch sử trợ lý được kiểm tra lại trước khi trả qua API.
 
-## Chạy trên server Linux bằng Docker
+## Khởi động trên Linux
 
 ```bash
 cp .env.example .env
-python -c "import secrets; print(secrets.token_urlsafe(32))"
-# Dán khóa vừa tạo vào SOS_API_KEY trong .env (không commit file này).
+python3 -c 'import secrets; print(secrets.token_urlsafe(32)); print(secrets.token_urlsafe(32))'
+# Điền hai khóa khác nhau vào SOS_API_KEY và SOS_SYNC_KEY trong .env.
 docker compose up -d --build
 curl http://127.0.0.1:8300/health/live
 ```
 
-Docker build dựng DB tra cứu từ snapshot. Image cuối không chứa UI, System 4, dữ liệu nghiên cứu hay snapshot JSONL gốc. Hội thoại lưu trong volume `sos-runtime`; không dùng DB legacy.
+Container không chứa UI/System 4/snapshot. SQLite và hội thoại lưu trong volume `sos-runtime`. Chạy một process; khóa file ngăn nhiều worker cùng runtime. Không chạy `server/main.py` legacy.
 
-Cổng mặc định chỉ bind `127.0.0.1`. Nếu SOS nằm trong container, kết nối hai service bằng Docker network riêng và dùng `http://ai-api:8300`; nếu khác server, cấu hình mạng riêng/TLS và firewall. **Không đưa service key xuống frontend.**
+Cổng mặc định chỉ bind localhost. SOS trong container phải dùng Docker network chung với AI và gọi `http://ai-api:8300`, không dùng localhost của container SOS. Không cần domain cho kết nối nội bộ. Chưa thay đổi network hoặc dịch vụ trên VPS.
 
-## Chạy không Docker (Linux, Python 3.12)
+Chạy trực tiếp với Python 3.12:
 
 ```bash
 python3 -m venv .venv
 . .venv/bin/activate
 pip install -r requirements.txt
-export SOS_API_KEY='THAY_BANG_KHOA_NGAU_NHIEN_IT_NHAT_32_KY_TU'
+export SOS_API_KEY='KHOA_NGAU_NHIEN_IT_NHAT_32_KY_TU'
+export SOS_SYNC_KEY='KHOA_DONG_BO_KHAC_IT_NHAT_32_KY_TU'
 export SOS_RUNTIME_DIR="$PWD/runtime/sos"
-export S3_DATA_DB="$PWD/runtime/procedures.db"
-python run_server.py -m system3.data.build
 python -m sos_api
 ```
 
-Chỉ chạy **một process**, không thêm `--workers`. App dùng khóa file Linux để từ chối hai process cùng runtime. Entrypoint sản xuất là `python -m sos_api`; `python run_server.py` cũng chuyển vào API mới. **Không chạy** `server/main.py` (web legacy).
+## API
 
-## Hợp đồng API
-
-Tất cả `/v1/*` cần hai header:
-
-- `X-API-Key`: khóa nội bộ của dịch vụ.
-- `X-SOS-User-Id`: ID lấy từ phiên đã được SOS BE xác thực; không lấy trực tiếp từ request body/client header của người dùng cuối.
-
-| Method | Endpoint | Công dụng |
+| Endpoint | Header xác thực | Công dụng |
 |---|---|---|
-| POST | `/v1/chat` | Gửi câu hỏi / tiếp tục hội thoại |
-| GET | `/v1/conversations?limit=20&offset=0` | Hội thoại của người đang gọi |
-| GET | `/v1/conversations/{id}/messages?limit=50&before={message_id}` | Lịch sử; phân trang lùi bằng ID |
-| DELETE | `/v1/conversations/{id}` | Xóa hội thoại thuộc người gọi |
-| GET | `/health/live` | Process đang hoạt động, không cần khóa |
-| GET | `/health/ready` | Kiểm tra DB tra cứu; cần service key |
-| GET | `/openapi.json` | OpenAPI; cần service key |
+| `PUT /v1/sources/{uuid}` | `X-Sync-Key` | Đồng bộ/thay phiên bản/thu hồi nguồn |
+| `GET /v1/sources/{uuid}` | `X-Sync-Key` | Trạng thái nguồn |
+| `POST /v1/chat` | `X-API-Key`, `X-SOS-User-Id` | Tra cứu tài liệu được phép |
+| `GET /v1/conversations` | Hai header chat | Hội thoại của người gọi |
+| `GET /v1/conversations/{uuid}/messages` | Hai header chat | Lịch sử có kiểm tra nguồn |
+| `DELETE /v1/conversations/{uuid}` | Hai header chat | Xóa hội thoại của người gọi |
+| `GET /health/live` | Không | Process còn chạy |
+| `GET /health/ready` | `X-API-Key` | DB sẵn sàng và số nguồn còn sử dụng được |
+| `GET /openapi.json` | `X-API-Key` | Schema đầy đủ |
 
-Ví dụ (biến môi trường `SOS_API_KEY` đã được export):
+Khóa chỉ lưu ở backend. SOS BE tự xác thực người dùng rồi tạo `X-SOS-User-Id`; không chuyển tiếp header tùy ý từ trình duyệt. Khóa chat không có quyền đồng bộ nguồn.
 
 ```bash
 curl http://127.0.0.1:8300/v1/chat \
@@ -66,42 +60,28 @@ curl http://127.0.0.1:8300/v1/chat \
   -d '{"request_id":"b0a39e15-73f5-40f2-9d8a-861d1d92fa7b","text":"Đăng ký khai sinh cần giấy tờ gì?"}'
 ```
 
-Phản hồi có `request_id`, `conversation_id`, `message_id`, `kind`, `answer`, `blocks` (nội dung + nguồn), `clarify` (câu hỏi và lựa chọn), `engine`. Không trả plan/trace. Xem kiểu chính xác trong `sos_api/schemas.py` và OpenAPI.
+Phản hồi `kind=source_excerpt` hoặc `no_source`, `answer`, `blocks` kèm nguồn, `engine=approved_excerpts`, ID hội thoại/tin nhắn và `catalog_revision`. Gửi `conversation_id` để lưu lượt tiếp theo cùng hội thoại. Mỗi câu hỏi cần đầy đủ nội dung vì chưa phân giải câu hỏi nối tiếp. Các trường legacy `procedure_id`/`reply_to` không chọn nguồn hay tạo ngữ cảnh truy xuất ở bản này.
 
-Lượt tiếp theo: gửi `conversation_id` vừa nhận và `request_id` **mới**. Trả lời câu hỏi làm rõ: gửi thêm `reply_to` bằng `message_id` của tin trợ lý cùng hội thoại. Chọn thủ tục cụ thể: `procedure_id`.
+Retry mạng dùng cùng `request_id` và body. `409` nếu body thay đổi, lượt trước gián đoạn, hoặc nguồn đã đổi/hết hạn: kiểm tra lịch sử rồi tạo lượt mới. `401` sai khóa; `404` không tồn tại/không thuộc người gọi; `422` payload sai; `503` đầy hàng đợi. Readiness với 0 nguồn vẫn thành công: service chạy được nhưng chưa có tài liệu để trả lời.
 
-Khi retry do mất kết nối, giữ **cùng request_id và cùng body**: dịch vụ trả kết quả đã lưu thay vì ghi thêm lượt. Tác vụ vẫn có thể hoàn tất sau khi client timeout. `409` nghĩa là ID bị dùng lại với nội dung khác, hoặc lượt trước bị gián đoạn/lỗi trước khi hoàn tất; xem lịch sử trước khi tạo lượt mới. Không tự retry POST bằng ID mới. Sau khi xóa hội thoại, bộ nhớ retry của hội thoại đó cũng bị xóa.
+Chi tiết đồng bộ và các phần SOS cần bổ sung: [docs/SOS_SOURCE_SYNC.md](docs/SOS_SOURCE_SYNC.md).
 
-`401`: sai khóa; `404`: không tồn tại/không thuộc người gọi; `422`: input sai; `503`: đầy hàng đợi (Retry-After); `500`: lỗi nội bộ đã được ẩn khỏi response.
+## Vận hành
 
-## Cấu trúc runtime
+- Một worker, hàng đợi tối đa 16 tác vụ (`SOS_MAX_PENDING`). Disconnect không giải phóng worker còn chạy. Đồng bộ và chat dùng chung hàng đợi; cần đo tải và giới hạn tốc độ nạp tài liệu.
+- Compose giới hạn CPU/RAM khởi điểm; đây không phải cam kết thông lượng. VPS đang vận hành phải thử riêng với dữ liệu và tải thực trước khi mở cho người dân. Không có model/GPU ở bản này.
+- Giới hạn body/rate theo người dùng và hạn mức đồng bộ tại SOS BE/gateway; dung lượng kho và lịch sử chưa có quota/retention tự động.
+- PII masking chỉ che một số mẫu CCCD/SĐT trong câu hỏi. Cán bộ phải kiểm duyệt nội dung tài liệu công khai; API không tự xác minh quyết định duyệt tại DB SOS.
+- Thu hồi không xóa được nội dung đã hiển thị trước đó. Lịch sử cũ vẫn tồn tại trong SQLite/backup nhưng API ẩn câu trả lời không còn hợp lệ. Thay đổi bất kỳ nguồn nào hiện vô hiệu cache/lịch sử trợ lý của cả catalog, thiên về an toàn nhưng có thể gây hỏi lại nhiều.
+- Backup: dừng riêng AI và sao lưu volume, giữ image/commit tương ứng. Không dùng `down -v` khi nâng cấp. Không rollback sang bản đọc snapshot sau khi đã áp dụng chính sách nguồn được duyệt.
 
-| Thư mục | Trách nhiệm |
-|---|---|
-| `sos_api/app.py` | Xác thực service, HTTP, lifecycle, hàng đợi hữu hạn |
-| `sos_api/schemas.py` | Request/response API |
-| `sos_api/service.py` | Hội thoại, ownership, idempotency, gọi engine |
-| `sos_api/engine.py` | Adapter import engine cũ, không import web app |
-| `server/{planner,policy,answer}` + `orchestrator.py` | Nghiệp vụ hỏi đáp Strict được giữ để tránh đổi hành vi |
-| `retrieval/`, `data/` | Tìm kiếm, ngữ cảnh, dựng dữ liệu thủ tục |
-| `tests/api/` | Test API offline, phân quyền, retry, ngắt kết nối |
-
-Code UI/System 4 vẫn được lưu trong Git để đối chiếu, nhưng **không có trong production image và không được import bởi API mới**. Thư viện legacy chuyển sang `requirements-legacy.txt`; hướng dẫn cũ ở [README-legacy.md](README-legacy.md). Adapter là ranh giới chuyển tiếp; chưa đổi toàn bộ import nội bộ hoặc thuật toán retrieval trong PR này.
-
-## Vận hành và kiểm thử
-
-- `SOS_MAX_PENDING` (1–100, mặc định 16) giới hạn số tác vụ đang chạy/chờ; một worker dùng chung cho ghi/đọc/xóa hội thoại. Client ngắt kết nối không giải phóng worker trước khi tác vụ kết thúc.
-- Không có hard-kill thread khi timeout. Trong mode Ollama, lời gọi model có timeout của engine; khi process buộc dừng, request chưa hoàn tất trả 409 ở lần retry sau.
-- `SOS_AI_MODE=ollama`, `OLLAMA_HOST`, `LLM_MODEL` cấu hình model chạy **ngoài** API container. Không tự tải model. Readiness báo DB sẵn sàng, không cam kết model sẵn sàng vì engine có fallback.
-- Đặt rate limit theo user/IP ở SOS BE hoặc reverse proxy; API key chỉ xác thực BE, không thay thế rate limit người dùng.
-- Engine che một số mẫu CCCD/SĐT trước khi lưu/gọi model; **không phải bộ khử toàn bộ dữ liệu cá nhân**. Hạn chế gửi thông tin nhạy cảm. Lịch sử hiện giữ đến khi xóa, chưa có retention job.
-- Backup: dừng API rồi backup volume `sos-runtime` (bao gồm DB/WAL nếu có); lưu commit/image tương ứng. Restore vào volume riêng, chạy kiểm tra trước khi thay hệ thống đang hoạt động. Không dùng `docker compose down -v` để nâng cấp.
-- Giữ image/commit trước để rollback ứng dụng; hai bảng `sos_owners`, `sos_requests` chỉ được thêm vào DB API riêng. Không chạy migration trên DB SOS hoặc DB legacy.
+## Kiểm thử và cấu trúc
 
 ```bash
 pip install -r requirements-test.txt
-S3_DATA_DB=/tmp/sos-test-data.db python run_server.py -m system3.data.build
-S3_DATA_DB=/tmp/sos-test-data.db python -m unittest discover -s tests/api -v
+python -m unittest discover -s tests/api -v
 ```
 
-Cần kiểm thử riêng model thật và tải đồng thời trên server đích trước khi mở tích hợp. Bộ test offline không đo chất lượng/độ trễ GPU.
+CI chạy test offline, build Docker và smoke test. `sos_api/app.py` xử lý HTTP/auth/hàng đợi; `knowledge.py` quản lý nguồn/index; `service.py` quản lý hội thoại; `engine.py` chỉ tái sử dụng store và che PII legacy. Không cần dựng DB snapshot để chạy test hay API.
+
+Hướng dẫn cũ chỉ để đối chiếu ở [README-legacy.md](README-legacy.md), dependencies cũ ở `requirements-legacy.txt`.

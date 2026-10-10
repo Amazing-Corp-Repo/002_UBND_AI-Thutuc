@@ -20,4 +20,5 @@ class ChatResponse(BaseModel):
     answer: str
     blocks: list[dict[str, Any]]
     clarify: dict[str, Any] | None
-    engine: Literal["rules", "ollama"]
+    engine: Literal["rules", "ollama", "approved_excerpts"]
+    catalog_revision: int | None = None

@@ -2,9 +2,9 @@
 from contextlib import closing
 import hashlib
 import json
-import os
 from fastapi import HTTPException
-from .engine import orchestrator, store, mask_pii
+from .engine import store, mask_pii
+from . import knowledge
 
 
 def init():
@@ -21,6 +21,7 @@ def init():
           response TEXT, PRIMARY KEY(user_id,request_id));
         """)
         c.commit()
+    knowledge.init()
 
 
 def own(user, cid):
@@ -37,7 +38,10 @@ def chat(user, body):
         if previous["fingerprint"] != fingerprint:
             raise HTTPException(409, "request_id đã được dùng cho nội dung khác")
         if previous["response"]:
-            return json.loads(previous["response"])
+            result = json.loads(previous["response"])
+            if result.get("catalog_revision") != knowledge.epoch() or not knowledge.citations_valid(result.get("blocks", [])):
+                raise HTTPException(409, "Nguồn đã thay đổi; gửi request_id mới để tra cứu lại")
+            return result
         raise HTTPException(409, "Lượt trước chưa hoàn tất; kiểm tra lịch sử trước khi gửi lượt mới")
     cid = body.conversation_id.hex if body.conversation_id else None
     if cid:
@@ -53,22 +57,15 @@ def chat(user, body):
         raise HTTPException(422, "reply_to phải là tin trả lời trong hội thoại này")
     # Mask supported identifiers before either persistence or model use.
     text = mask_pii(body.text)
-    turn = orchestrator.Turn(cid, text, body.reply_to, store.recent_history(cid),
-                             store.session_facts(cid), store.shown_procedures(cid),
-                             previous_message.get("clarify") if previous_message else None,
-                             pick_proc=body.procedure_id)
     store._run("INSERT INTO sos_requests(user_id,request_id,fingerprint,conversation_id) VALUES (?,?,?,?)",
                (user, request_id, fingerprint, cid))
     store.add_message(cid, "user", text)
     store.set_title_if_new(cid, text)
-    result = orchestrator.handle_turn(turn)
-    blocks, clarify = result.get("blocks", []), result.get("clarify")
-    answer = orchestrator.flat_text(result)
-    mid = store.add_message(cid, "assistant", answer, result.get("kind", "answer"),
-                            payload={"blocks": blocks, "clarify": clarify})
-    out = dict(request_id=request_id, conversation_id=cid, message_id=mid,
-               kind=result.get("kind", "answer"), answer=answer, blocks=blocks, clarify=clarify,
-               engine="ollama" if os.getenv("SOS_AI_MODE", "rules") == "ollama" else "rules")
+    result = knowledge.answer(text)
+    mid = store.add_message(cid, "assistant", result["answer"], result["kind"],
+                            payload={"blocks": result["blocks"], "clarify": None,
+                                     "catalog_revision": result["catalog_revision"]})
+    out = dict(request_id=request_id, conversation_id=cid, message_id=mid, **result)
     store._run("UPDATE sos_requests SET response=? WHERE user_id=? AND request_id=?",
                (json.dumps(out, ensure_ascii=False), user, request_id))
     return out
@@ -89,6 +86,8 @@ def history(user, cid, limit, before):
     for row in reversed(rows):
         item = dict(row)
         item.update(json.loads(item.pop("sources_json") or "{}"))
+        if item["role"] == "assistant" and (item.get("catalog_revision") != knowledge.epoch() or not knowledge.citations_valid(item.get("blocks", []))):
+            item.update(content="Nguồn đã thay đổi hoặc bị thu hồi; vui lòng hỏi lại.", blocks=[], clarify=None, kind="source_changed")
         out.append(item)
     return {"conversation_id": cid, "messages": out}
 

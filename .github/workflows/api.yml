@@ -11,16 +11,11 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r requirements-test.txt
-      - run: python run_server.py -m system3.data.build
-        env:
-          S3_DATA_DB: /tmp/sos-test-data.db
       - run: python -m unittest discover -s tests/api -v
-        env:
-          S3_DATA_DB: /tmp/sos-test-data.db
       - run: docker build -t sos-ai:test .
       - name: Container smoke test
         run: |
-          docker run -d --name sos-ai -p 127.0.0.1:8300:8300 -e SOS_API_KEY=ci-only-not-a-production-key-12345678 sos-ai:test
+          docker run -d --name sos-ai -p 127.0.0.1:8300:8300 -e SOS_API_KEY=ci-only-not-a-production-key-12345678 -e SOS_SYNC_KEY=ci-only-sync-key-not-production-12345678 sos-ai:test
           for attempt in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:8300/health/live; then break; fi
             sleep 1

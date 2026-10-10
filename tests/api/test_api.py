@@ -9,10 +9,11 @@ import threading
 import time
 import unittest
 from uuid import uuid4
+from datetime import datetime, timezone, timedelta
 
 TMP = tempfile.TemporaryDirectory()
 os.environ.update(SOS_API_KEY="test-only-key-" + "x" * 32, SOS_RUNTIME_DIR=TMP.name,
-                  SOS_AI_MODE="rules", SOS_MAX_PENDING="2", S3_NO_WARMUP="1")
+                  SOS_SYNC_KEY="sync-only-test-key-" + "y" * 32, SOS_AI_MODE="rules", SOS_MAX_PENDING="2", S3_NO_WARMUP="1")
 from fastapi.testclient import TestClient
 import httpx
 from sos_api.app import create_app
@@ -128,6 +129,47 @@ class APITest(unittest.TestCase):
         result = subprocess.run([sys.executable, "-c", code], env=dict(os.environ), capture_output=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(b"BlockingIOError", result.stderr)
+
+    def test_approved_source_lifecycle(self):
+        sid = str(uuid4())
+        path = "/v1/sources/" + sid
+        headers = {"X-Sync-Key": os.environ["SOS_SYNC_KEY"]}
+        event = dict(revision=1, allowed=True, approved=True, public=True, active=True,
+                     title="Quy trình zetaunique", text="zetaunique cần giấy khai sinh bản gốc.",
+                     valid_until=(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat())
+        self.assertEqual(self.client.put(path, json=event, headers=self.headers()).status_code, 401)
+        _, empty = self.ask("zetaunique")
+        self.assertEqual(empty["kind"], "no_source")
+        denied = self.client.put(path, json={**event, "public": False}, headers=headers)
+        self.assertEqual(denied.status_code, 422)
+        self.assertEqual(self.client.put(path, json=event, headers=headers).json()["status"], "ready")
+        self.assertEqual(self.client.put(path, json=event, headers=headers).status_code, 200)
+        payload, answer = self.ask("zetaunique")
+        self.assertEqual(answer["kind"], "source_excerpt")
+        self.assertEqual(answer["blocks"][0]["sources"][0]["id"], sid)
+        self.assertEqual(self.client.post("/v1/chat", json=payload, headers=self.headers()).status_code, 200)
+        self.assertEqual(self.client.put(path, json={"revision": 2, "allowed": False}, headers=headers).json()["status"], "revoked")
+        self.assertEqual(self.client.put(path, json=event, headers=headers).status_code, 409)
+        self.assertEqual(self.client.post("/v1/chat", json=payload, headers=self.headers()).status_code, 409)
+        _, revoked = self.ask("zetaunique", conversation_id=answer["conversation_id"])
+        self.assertEqual(revoked["kind"], "no_source")
+        history = self.client.get("/v1/conversations/" + answer["conversation_id"] + "/messages", headers=self.headers()).json()
+        self.assertNotIn("bản gốc", str(history))
+        error = self.client.put(path, json={**event, "revision": 3, "text": ""}, headers=headers)
+        self.assertEqual(error.json()["status"], "error")
+        _, unavailable = self.ask("zetaunique")
+        self.assertEqual(unavailable["kind"], "no_source")
+        updated = {**event, "revision": 4, "text": "zetaunique cần bản sao chứng thực."}
+        self.assertEqual(self.client.put(path, json=updated, headers=headers).status_code, 200)
+        new_payload, new = self.ask("zetaunique")
+        self.assertIn("bản sao", new["answer"])
+        self.assertNotIn("bản gốc", new["answer"])
+        # Expiry also invalidates cached responses without a background cleanup job.
+        service.store._run("UPDATE sos_sources SET valid_until=? WHERE id=?", ("2000-01-01T00:00:00+00:00", sid))
+        self.assertEqual(self.client.post("/v1/chat", json=new_payload, headers=self.headers()).status_code, 409)
+        _, expired = self.ask("zetaunique")
+        self.assertEqual(expired["kind"], "no_source")
+        self.assertEqual(self.client.get(path, headers=headers).json()["status"], "expired")
 
     def test_missing_key_fails_closed(self):
         env = dict(os.environ)
