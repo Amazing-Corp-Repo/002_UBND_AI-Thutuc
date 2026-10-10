@@ -1,6 +1,6 @@
 """Launcher: chạy server dù thư mục gốc đặt tên gì (clone về `abc/`, `intern-amazing-group_7/`...).
 Mã import theo dạng `system3.*`; file này đăng ký thư mục chứa nó làm package `system3`, không cần PYTHONPATH.
-    python run_server.py                          # server, http://127.0.0.1:8300 (APP_HOST/APP_PORT đổi được)
+    python run_server.py                          # API-only, cần SOS_API_KEY (APP_HOST/APP_PORT đổi được)
     python run_server.py -m system3.data.build    # chạy module bất kỳ của package (build DB, test_data, eval...)
     python run_server.py server/tests/memory_test.py   # hoặc một script, với `system3` đã đăng ký
 """
@@ -33,4 +33,4 @@ if __name__ == "__main__":
         sys.path.insert(0, str(Path(args[0]).resolve().parent))
         runpy.run_path(args[0], run_name="__main__")
     else:
-        runpy.run_path(str(ROOT / "server" / "main.py"), run_name="__main__")
+        runpy.run_module("sos_api", run_name="__main__", alter_sys=True)

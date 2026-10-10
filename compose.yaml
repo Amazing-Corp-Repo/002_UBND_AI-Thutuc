@@ -1,0 +1,19 @@
+services:
+  ai-api:
+    build: .
+    restart: unless-stopped
+    init: true
+    ports:
+      - "127.0.0.1:8300:8300"
+    environment:
+      SOS_API_KEY: ${SOS_API_KEY:?Set a random service key with at least 32 characters}
+      SOS_SYNC_KEY: ${SOS_SYNC_KEY:?Set a separate source synchronization key}
+      SOS_AI_MODE: ${SOS_AI_MODE:-rules}
+      SOS_MAX_PENDING: "16"
+    cpus: "1.0"
+    mem_limit: 512m
+    volumes:
+      - sos-runtime:/var/lib/sos-ai
+    stop_grace_period: 120s
+volumes:
+  sos-runtime:
