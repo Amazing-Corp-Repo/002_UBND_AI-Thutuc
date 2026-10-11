@@ -1,6 +1,11 @@
 pipeline {
     agent any
 
+    triggers {
+        // Tự động kiểm tra GitHub định kỳ mỗi 2 phút, nếu có commit mới sẽ tự động Build
+        pollSCM('H/2 * * * *')
+    }
+
     environment {
         SOS_API_KEY = 'og9esjEppXkFYptdXFZi9gd5fvYPNZeb1OZwzuP3Q9U'
         SOS_SYNC_KEY = 'L7Ia6CWxrs7vKt9C94WleklYbOQL8ZwR9fKUjUzoXv4'
