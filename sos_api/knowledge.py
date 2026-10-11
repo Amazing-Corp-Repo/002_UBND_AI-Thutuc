@@ -112,6 +112,59 @@ def citations_valid(blocks):
 _STOP = set("toi ban minh em anh chi cho hoi ve can gi nao la va cua cac duoc xin hay muon".split())
 
 
+def synthesize_with_llm(question: str, blocks: list[dict]) -> str | None:
+    """Sử dụng LLM (Ollama Qwen) để tóm tắt và trả lời ngắn gọn, chuẩn xác dựa trên văn bản đã duyệt."""
+    if not blocks:
+        return None
+    try:
+        import os
+        import json
+        import urllib.request
+
+        context_parts = []
+        for i, b in enumerate(blocks, 1):
+            context_parts.append(f"--- Đoạn {i} (Nguồn: {b['title']}) ---\n{b['text'][:1200]}")
+        context = "\n\n".join(context_parts)
+
+        system_msg = (
+            "Bạn là chuyên viên pháp lý hành chính công của UBND phường Tăng Nhơn Phú. "
+            "Nhiệm vụ của bạn là trả lời câu hỏi của công dân dựa trên các văn bản trích dẫn được cung cấp.\n"
+            "Quy tắc bắt buộc:\n"
+            "1. Trả lời trực tiếp vào trọng tâm, lịch sự, thân thiện, ngắn gọn và súc tích (dưới 4 câu hoặc gạch đầu dòng rõ ràng).\n"
+            "2. Nêu rõ số hiệu văn bản/tiêu đề căn cứ nếu có.\n"
+            "3. Tuyệt đối không tự suy diễn hoặc bịa đặt thông tin ngoài các đoạn trích."
+        )
+        user_prompt = f"CÁC ĐOẠN VĂN BẢN TRÍCH DẪN:\n{context}\n\nCÂU HỎI CỦA CÔNG DÂN:\n{question}\n\nHãy trả lời câu hỏi của công dân một cách ngắn gọn, dễ hiểu:"
+
+        model = os.environ.get("LLM_MODEL", "qwen2.5:3b")
+        host = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
+
+        req_data = json.dumps({
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system_msg},
+                {"role": "user", "content": user_prompt}
+            ],
+            "stream": False,
+            "options": {"temperature": 0.2, "num_predict": 300}
+        }).encode("utf-8")
+
+        req = urllib.request.Request(
+            f"{host}/api/chat",
+            data=req_data,
+            headers={"Content-Type": "application/json"}
+        )
+
+        with urllib.request.urlopen(req, timeout=30.0) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            ans = (data.get("message", {}).get("content") or "").strip()
+            if ans:
+                return ans
+    except Exception as e:
+        print("[LLM Error]:", e)
+    return None
+
+
 def answer(text):
     from system3.data.textutil import fold
     words = list(dict.fromkeys(w for w in re.findall(r"[a-z0-9]+", fold(text)) if len(w) > 1 and w not in _STOP))[:32]
@@ -125,9 +178,17 @@ def answer(text):
         for r in rows:
             blocks.append({"title": r["title"], "text": r["body"], "sources": [{"id": r["source_id"],
                           "revision": r["revision"], "title": r["title"], "url": r["public_url"], "chunk": r["ordinal"]}]})
-    text = "\n\n".join(b["title"] + "\n" + b["text"] for b in blocks) if blocks else "Chưa có thông tin phù hợp trong tài liệu được phép sử dụng. Vui lòng liên hệ cán bộ để được hướng dẫn."
-    return dict(kind="source_excerpt" if blocks else "no_source", answer=text, blocks=blocks, clarify=None,
-                engine="approved_excerpts", catalog_revision=epoch())
+    
+    if blocks:
+        synthesized = synthesize_with_llm(text, blocks)
+        final_answer = synthesized if synthesized else "\n\n".join(b["title"] + "\n" + b["text"] for b in blocks)
+        engine_name = "ollama" if synthesized else "approved_excerpts"
+    else:
+        final_answer = "Chưa có thông tin phù hợp trong tài liệu được phép sử dụng. Vui lòng liên hệ cán bộ để được hướng dẫn."
+        engine_name = "approved_excerpts"
+
+    return dict(kind="source_excerpt" if blocks else "no_source", answer=final_answer, blocks=blocks, clarify=None,
+                engine=engine_name, catalog_revision=epoch())
 
 
 def count_ready():
