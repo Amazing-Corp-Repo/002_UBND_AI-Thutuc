@@ -127,14 +127,23 @@ def synthesize_with_llm(question: str, blocks: list[dict]) -> str | None:
         context = "\n\n".join(context_parts)
 
         system_msg = (
-            "Bạn là chuyên viên pháp lý hành chính công của UBND phường Tăng Nhơn Phú. "
-            "Nhiệm vụ của bạn là trả lời câu hỏi của công dân dựa trên các văn bản trích dẫn được cung cấp.\n"
-            "Quy tắc bắt buộc:\n"
-            "1. Trả lời trực tiếp vào trọng tâm, lịch sự, thân thiện, ngắn gọn và súc tích (dưới 4 câu hoặc gạch đầu dòng rõ ràng).\n"
-            "2. Nêu rõ số hiệu văn bản/tiêu đề căn cứ nếu có.\n"
-            "3. Tuyệt đối không tự suy diễn hoặc bịa đặt thông tin ngoài các đoạn trích."
+            "Bạn là chuyên viên pháp lý và thủ tục hành chính công của UBND phường Tăng Nhơn Phú.\n"
+            "Nhiệm vụ của bạn là giải đáp câu hỏi của công dân dựa trên các văn bản và trích dẫn được cung cấp.\n"
+            "Nguyên tắc trả lời bắt buộc:\n"
+            "1. Trả lời trực tiếp, rõ ràng, đúng trọng tâm câu hỏi của công dân (ngắn gọn, tối đa 3-4 câu).\n"
+            "2. Khi công dân hỏi kiểm tra văn bản (ví dụ: 'có nghị định/văn bản X không?'):\n"
+            "   - Hãy xác nhận rõ ràng: 'Có, Nghị định [số hiệu] là [nêu rõ tên hoặc nội dung/lĩnh vực của văn bản]'.\n"
+            "   - Nếu văn bản X là văn bản sửa đổi, bổ sung hoặc có liên quan đến văn bản khác được nhắc tới, hãy giải thích rõ mối quan hệ đó.\n"
+            "   - Tuyệt đối không trả lời phủ định vô lý kiểu 'đây không phải văn bản bạn đang hỏi'.\n"
+            "3. Giữ thái độ thân thiện, lịch sự, chuẩn mực hành chính công."
         )
-        user_prompt = f"CÁC ĐOẠN VĂN BẢN TRÍCH DẪN:\n{context}\n\nCÂU HỎI CỦA CÔNG DÂN:\n{question}\n\nHãy trả lời câu hỏi của công dân một cách ngắn gọn, dễ hiểu:"
+        user_prompt = (
+            f"DƯỚI ĐÂY LÀ CÁC ĐOẠN VĂN BẢN TRÍCH DẪN:\n"
+            f"{context}\n\n"
+            f"CÂU HỎI CỦA CÔNG DÂN:\n"
+            f"\"{question}\"\n\n"
+            f"Hãy trả lời câu hỏi của công dân một cách chính xác, đúng trọng tâm và dễ hiểu:"
+        )
 
         model = os.environ.get("LLM_MODEL", "qwen2.5:3b")
         host = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
