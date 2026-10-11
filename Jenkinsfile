@@ -61,7 +61,11 @@ EOF
                 echo '===> [5/5] Kiểm tra sức khỏe dịch vụ AI (Healthcheck)...'
                 sh '''
                     sleep 5
-                    curl --fail http://127.0.0.1:8300/health/live || exit 1
+                    # Xem trạng thái container
+                    docker compose ps
+
+                    # Kiểm tra trực tiếp cổng 8300 bên trong container AI
+                    docker exec sos-ai-api python -c "import urllib.request; res = urllib.request.urlopen('http://127.0.0.1:8300/health/live'); assert res.getcode() == 200; print('===> Health status:', res.read().decode())"
                     echo "Service AI hoạt động khỏe mạnh tại cổng 8300!"
                 '''
             }
